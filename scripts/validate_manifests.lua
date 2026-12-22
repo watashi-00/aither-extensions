@@ -26,16 +26,22 @@ local function is_version(value)
         and value:match("^%d+%.%d+%.%d+$") ~= nil
 end
 
-local SCALAR_TYPES = { string = true, number = true, boolean = true }
+local SCALAR_TYPES = {
+    string = true, integer = true, float = true, number = true,
+    boolean = true
+}
+local NUMERIC_TYPES = { integer = true, float = true, number = true }
 
 local function is_identifier(value)
     return type(value) == "string"
         and value:match("^[a-z][a-z0-9_]*$") ~= nil
 end
 
--- A typespec is "string", "number", or "boolean", or a table naming one
--- of those scalars or "table" (named fields; no fields means open),
--- "array" (items), or "map" (values), with an optional boolean flag.
+-- A typespec is "string", "integer", "float", "number", or "boolean",
+-- or a table naming one of those scalars or "table" (named fields; no
+-- fields means open), "array" (items), or "map" (values), with an
+-- optional boolean flag. Integer and float are explicit; number accepts
+-- both. Numeric types may declare min and max bounds.
 local function validate_typespec(spec, where)
     if type(spec) == "string" then
         check(SCALAR_TYPES[spec] == true,
@@ -46,7 +52,8 @@ local function validate_typespec(spec, where)
         where .. ": typespec must be a string or a table")
     for key in pairs(spec) do
         check(key == "type" or key == "fields" or key == "items"
-            or key == "values" or key == "optional",
+            or key == "values" or key == "optional"
+            or key == "min" or key == "max",
             where .. ": unknown typespec key " .. tostring(key))
     end
     check(spec.optional == nil or type(spec.optional) == "boolean",
@@ -55,6 +62,23 @@ local function validate_typespec(spec, where)
         check(spec.fields == nil and spec.items == nil
             and spec.values == nil,
             where .. ": scalar typespec takes no fields, items, or values")
+        if spec.min ~= nil or spec.max ~= nil then
+            check(NUMERIC_TYPES[spec.type] == true,
+                where .. ": min and max apply to numeric types only")
+            for _, bound in ipairs({ spec.min, spec.max }) do
+                if bound ~= nil then
+                    check(type(bound) == "number",
+                        where .. ": min and max must be numbers")
+                    if spec.type == "integer" then
+                        check(bound == math.floor(bound),
+                            where .. ": integer bounds must be whole numbers")
+                    end
+                end
+            end
+            check(spec.min == nil or spec.max == nil
+                or spec.min <= spec.max,
+                where .. ": min must not exceed max")
+        end
     elseif spec.type == "table" then
         check(spec.items == nil and spec.values == nil,
             where .. ": table typespec takes no items or values")

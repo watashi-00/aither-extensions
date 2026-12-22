@@ -75,7 +75,7 @@ table.sort(declared)
 check(table.concat(declared, ",") == "config,record,render,snapshot",
     "declaration covers exactly the four operations")
 -- Spot-check the signatures that carry optionality and open shapes.
-check(declaration.render.params.now.type == "number"
+check(declaration.render.params.now.type == "float"
     and declaration.render.params.now.optional == true,
     "render now optional")
 check(declaration.snapshot.params.now.optional == true,

@@ -50,14 +50,19 @@ The manifest names a typed declaration of these operations with
 `functions = "functions"`. `functions.lua` returns a table mapping each
 operation name to `{ description, params, returns }`, where `params` maps
 field names to typespecs and `returns` is a typespec. A typespec is
-`"string"`, `"number"`, or `"boolean"`, or a table:
-`{ type = "table", fields = { ... }, optional = true }` for a table with
-named fields, `{ type = "array", items = typespec }`, or
-`{ type = "map", values = typespec }`. Scalar typespecs take the same
-`optional` flag in table form, for example
-`{ type = "number", optional = true }`. A table typespec without `fields`
-is open: the `snapshot` series arrays use that form because their entries
-carry dynamic label names next to the value fields.
+`"string"`, `"integer"`, `"float"`, `"number"`, or `"boolean"`, or a
+table: `{ type = "table", fields = { ... }, optional = true }` for a
+table with named fields, `{ type = "array", items = typespec }`, or
+`{ type = "map", values = typespec }`. Integer and float are explicit
+because number is ambiguous in typed languages; `number` remains for
+values that genuinely accept both. Numeric types may declare `min` and
+`max` bounds, as `port` does. Scalar typespecs take the same `optional`
+flag in table form, for example `{ type = "float", optional = true }`. A
+table typespec without `fields` is open: the `snapshot` series arrays use
+that form because their entries carry dynamic label names next to the
+value fields. The full type table, with the Java, JavaScript and
+TypeScript conversion of each declared type, is in the Aither extension
+guide: https://github.com/watashi-00/Aither/blob/main/docs/extensions.md
 
 Compatibility rule: adding a function does not raise the manifest
 `compatibility` level; changing the signature of an existing function

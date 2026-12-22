@@ -18,6 +18,12 @@ loads, and its last segment must equal the directory name.
 Extensions are trusted Lua code running in the Runtime Lua state. They are
 not sandboxed; only load extensions you trust.
 
+An extension may declare its operations in a `functions.lua` beside the
+manifest, named by the manifest `functions` field. The declaration types,
+the boundary validation rules, and the Java, JavaScript and TypeScript
+conversion of each declared type are documented in the Aither extension
+guide: https://github.com/watashi-00/Aither/blob/main/docs/extensions.md
+
 ## Official distribution
 
 Official extensions are distributed by short name through GitHub Releases,
