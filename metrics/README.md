@@ -44,6 +44,33 @@ contract from Lua, C, and the SDKs.
 | `config` | The effective configuration: `enabled`, `registered`, `registration_error`, `host`, `port`, `path`, `endpoint`, `window_seconds`, `collectors`, `labels`, `max_series`, `max_label_value_bytes`, and counters. |
 | `record` | Feeds one observability event manually, as `{ event = {...} }` or the bare event table. Returns `{ recorded = true }`, or `{ recorded = false, reason = "disabled" }`. |
 
+## Function declaration
+
+The manifest names a typed declaration of these operations with
+`functions = "functions"`. `functions.lua` returns a table mapping each
+operation name to `{ description, params, returns }`, where `params` maps
+field names to typespecs and `returns` is a typespec. A typespec is
+`"string"`, `"number"`, or `"boolean"`, or a table:
+`{ type = "table", fields = { ... }, optional = true }` for a table with
+named fields, `{ type = "array", items = typespec }`, or
+`{ type = "map", values = typespec }`. Scalar typespecs take the same
+`optional` flag in table form, for example
+`{ type = "number", optional = true }`. A table typespec without `fields`
+is open: the `snapshot` series arrays use that form because their entries
+carry dynamic label names next to the value fields.
+
+Compatibility rule: adding a function does not raise the manifest
+`compatibility` level; changing the signature of an existing function
+does.
+
+The implementation is split the same way other extensions can split:
+`init.lua` holds aggregation, snapshot, and rendering, and configuration
+resolution is the internal module `aither_metrics/config.lua`, loaded
+with `require("aither_metrics.config")` through the extension
+`package.path` the loader sets up. The internal package is namespaced so
+a plain module name like `config` cannot collide with another
+extension's internals in the shared Lua state.
+
 ## Metrics
 
 | Metric | Type | Labels |
@@ -97,18 +124,18 @@ silent. Label values are escaped per the Prometheus exposition format
 ## Installing
 
 Officially, by short name through the GitHub Release tagged
-`metrics-v0.1.0`. Download the archive and its checksum, verify the
+`metrics-v0.2.0`. Download the archive and its checksum, verify the
 SHA-256, and only then extract and load it. `manifest.lua` sits at the
 archive root and is the single source of truth for the extension name and
 version; there is no committed distribution index.
 
 ```sh
-gh release download metrics-v0.1.0 \
+gh release download metrics-v0.2.0 \
     --repo watashi-00/aither-extensions \
-    --pattern 'metrics-0.1.0.tar.gz*'
-sha256sum -c metrics-0.1.0.tar.gz.sha256
+    --pattern 'metrics-0.2.0.tar.gz*'
+sha256sum -c metrics-0.2.0.tar.gz.sha256
 mkdir -p extensions/metrics
-tar -xzf metrics-0.1.0.tar.gz -C extensions/metrics
+tar -xzf metrics-0.2.0.tar.gz -C extensions/metrics
 ```
 
 For unreleased development code, pin the repository by full commit SHA
@@ -123,7 +150,7 @@ LuaRocks is a community channel, not the official distribution. The
 rockspec in this directory lets anyone build the extension as a rock:
 
 ```sh
-luarocks --lua-version 5.5 --tree .luarocks make aither-metrics-0.1.0-1.rockspec
+luarocks --lua-version 5.5 --tree .luarocks make aither-metrics-0.2.0-1.rockspec
 ```
 
 Check who published a rock and which version it carries before trusting
@@ -139,5 +166,5 @@ lua metrics/tests/test_metrics.lua
 
 ## Versions
 
-Extension `0.1.0`, built and tested against Aither `0.7.0`, extension
+Extension `0.2.0`, built and tested against Aither `0.7.0`, extension
 compatibility level `1`. Apache-2.0, same as Aither.

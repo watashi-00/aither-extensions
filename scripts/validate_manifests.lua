@@ -1,5 +1,7 @@
 -- Validate extension manifests. manifest.lua is the single source of truth
 -- for an extension identity; there is no committed distribution index.
+-- When a manifest declares a functions module, the typed function
+-- declaration in that module is validated too.
 --
 -- Usage:
 --   lua scripts/validate_manifests.lua
@@ -22,6 +24,98 @@ end
 local function is_version(value)
     return type(value) == "string"
         and value:match("^%d+%.%d+%.%d+$") ~= nil
+end
+
+local SCALAR_TYPES = { string = true, number = true, boolean = true }
+
+local function is_identifier(value)
+    return type(value) == "string"
+        and value:match("^[a-z][a-z0-9_]*$") ~= nil
+end
+
+-- A typespec is "string", "number", or "boolean", or a table naming one
+-- of those scalars or "table" (named fields; no fields means open),
+-- "array" (items), or "map" (values), with an optional boolean flag.
+local function validate_typespec(spec, where)
+    if type(spec) == "string" then
+        check(SCALAR_TYPES[spec] == true,
+            where .. ": unknown typespec '" .. spec .. "'")
+        return
+    end
+    check(type(spec) == "table",
+        where .. ": typespec must be a string or a table")
+    for key in pairs(spec) do
+        check(key == "type" or key == "fields" or key == "items"
+            or key == "values" or key == "optional",
+            where .. ": unknown typespec key " .. tostring(key))
+    end
+    check(spec.optional == nil or type(spec.optional) == "boolean",
+        where .. ": optional must be a boolean")
+    if SCALAR_TYPES[spec.type] then
+        check(spec.fields == nil and spec.items == nil
+            and spec.values == nil,
+            where .. ": scalar typespec takes no fields, items, or values")
+    elseif spec.type == "table" then
+        check(spec.items == nil and spec.values == nil,
+            where .. ": table typespec takes no items or values")
+        if spec.fields ~= nil then
+            check(type(spec.fields) == "table",
+                where .. ": fields must be a table")
+            for field, field_spec in pairs(spec.fields) do
+                check(is_identifier(field),
+                    where .. ": invalid field name " .. tostring(field))
+                validate_typespec(field_spec, where .. "." .. field)
+            end
+        end
+    elseif spec.type == "array" then
+        check(spec.fields == nil and spec.values == nil,
+            where .. ": array typespec takes no fields or values")
+        check(spec.items ~= nil, where .. ": array typespec needs items")
+        validate_typespec(spec.items, where .. ".items")
+    elseif spec.type == "map" then
+        check(spec.fields == nil and spec.items == nil,
+            where .. ": map typespec takes no fields or items")
+        check(spec.values ~= nil, where .. ": map typespec needs values")
+        validate_typespec(spec.values, where .. ".values")
+    else
+        fail(where .. ": unknown typespec type " .. tostring(spec.type))
+    end
+end
+
+-- The functions module returns a table mapping each operation name to
+-- { description, params = { field = typespec }, returns = typespec }.
+local function validate_functions(folder, module)
+    local path = folder .. "/" .. module .. ".lua"
+    local chunk, load_error = loadfile(path, "t", {})
+    check(chunk ~= nil, path .. ": " .. tostring(load_error))
+    local declaration = chunk()
+    check(type(declaration) == "table", path .. ": must return a table")
+    local count = 0
+    for name, entry in pairs(declaration) do
+        count = count + 1
+        check(is_identifier(name),
+            path .. ": invalid function name " .. tostring(name))
+        local where = path .. ": " .. name
+        check(type(entry) == "table", where .. " must be a table")
+        for key in pairs(entry) do
+            check(key == "description" or key == "params"
+                or key == "returns",
+                where .. ": unknown key " .. tostring(key))
+        end
+        check(type(entry.description) == "string"
+            and entry.description ~= "",
+            where .. ".description must be a non-empty string")
+        check(type(entry.params) == "table",
+            where .. ".params must be a table")
+        for param, param_spec in pairs(entry.params) do
+            check(is_identifier(param),
+                where .. ": invalid param name " .. tostring(param))
+            validate_typespec(param_spec, where .. ".params." .. param)
+        end
+        check(entry.returns ~= nil, where .. ".returns is required")
+        validate_typespec(entry.returns, where .. ".returns")
+    end
+    check(count > 0, path .. ": declares no functions")
 end
 
 local function validate(folder, expected_version)
@@ -66,6 +160,14 @@ local function validate(folder, expected_version)
     local file = io.open(entrypoint_path, "rb")
     check(file ~= nil, path .. ": entrypoint missing: " .. entrypoint_path)
     file:close()
+
+    if manifest.functions ~= nil then
+        check(type(manifest.functions) == "string"
+            and manifest.functions ~= ""
+            and manifest.functions:find("[/\\]") == nil,
+            path .. ": functions must be a plain module name")
+        validate_functions(folder, manifest.functions)
+    end
 
     return manifest
 end

@@ -4,6 +4,11 @@
 
 local script = arg and arg[0] or "test_metrics.lua"
 local directory = string.match(script, "^(.*)[/\\][^/\\]*$") or "."
+-- Mirror the loader, which puts the extension directory on package.path
+-- so init.lua can require its internal modules by relative name.
+local extension_directory = directory .. "/.."
+package.path = extension_directory .. "/?.lua;"
+    .. extension_directory .. "/?/init.lua;" .. package.path
 local extension = dofile(directory .. "/../init.lua")
 local manifest = dofile(directory .. "/../manifest.lua")
 
@@ -46,10 +51,70 @@ end
 
 -- Manifest declares the three versions.
 check(manifest.name == "dev.aither.metrics", "manifest name")
-check(manifest.version == "0.1.0", "manifest version")
+check(manifest.version == "0.2.0", "manifest version")
 check(manifest.aither_version == "0.7.0", "manifest aither_version")
 check(manifest.compatibility == 1, "manifest compatibility")
 check(manifest.entrypoint == "init", "manifest entrypoint")
+
+-- The typed declaration loads through the manifest functions module and
+-- covers exactly the four operations.
+check(manifest.functions == "functions", "manifest functions module")
+local declaration = dofile(directory .. "/../" .. manifest.functions
+    .. ".lua")
+check(type(declaration) == "table", "declaration is a table")
+local declared = {}
+for name, entry in pairs(declaration) do
+    declared[#declared + 1] = name
+    check(type(entry.description) == "string" and entry.description ~= "",
+        name .. " description")
+    check(type(entry.params) == "table", name .. " params table")
+    check(type(entry.returns) == "table"
+        and entry.returns.type == "table", name .. " returns table")
+end
+table.sort(declared)
+check(table.concat(declared, ",") == "config,record,render,snapshot",
+    "declaration covers exactly the four operations")
+-- Spot-check the signatures that carry optionality and open shapes.
+check(declaration.render.params.now.type == "number"
+    and declaration.render.params.now.optional == true,
+    "render now optional")
+check(declaration.snapshot.params.now.optional == true,
+    "snapshot now optional")
+check(next(declaration.config.params) == nil, "config takes no params")
+local snapshot_fields = declaration.snapshot.returns.fields
+check(snapshot_fields.events.type == "array"
+    and snapshot_fields.events.items.type == "table"
+    and snapshot_fields.events.items.fields == nil,
+    "snapshot events are an array of open tables")
+local config_fields = declaration.config.returns.fields
+check(config_fields.registration_error.optional == true,
+    "registration_error optional")
+check(config_fields.collectors.type == "map"
+    and config_fields.collectors.values == "boolean", "collectors map")
+check(config_fields.labels.type == "map"
+    and config_fields.labels.values == "string", "labels map")
+local event_fields = declaration.record.params.event.fields
+check(declaration.record.params.event.type == "table", "record event table")
+check(event_fields.type.optional == true
+    and event_fields.duration_ms.optional == true, "event fields optional")
+check(event_fields.usage.optional == true
+    and event_fields.usage.fields.total_tokens.optional == true,
+    "usage optional")
+check(event_fields.cost.optional == true
+    and event_fields.cost.fields.currency.optional == true, "cost optional")
+check(declaration.record.returns.fields.recorded == "boolean"
+    and declaration.record.returns.fields.reason.optional == true,
+    "record returns")
+
+-- The internal config module loads through the extension package.path,
+-- by the same relative name init.lua requires.
+local config_module = require("aither_metrics.config")
+check(type(config_module.resolve) == "function",
+    "internal config module loads")
+check(config_module.resolve({}, no_env).port == 9464,
+    "internal config module resolves defaults")
+check(table.concat(config_module.collectors, ",")
+    == "events,usage,cost,duration", "collector names from internal module")
 
 -- Registration and aggregation through use_event.
 local runtime = fake_runtime()
@@ -57,6 +122,13 @@ local metrics = extension.initialize(runtime, {
     labels = { service = "api", region = "local" }
 }, no_env)
 check(#runtime.callbacks == 1, "use_event registered once")
+local operations = {}
+for name in pairs(metrics) do
+    operations[#operations + 1] = name
+end
+table.sort(operations)
+check(table.concat(operations, ",") == table.concat(declared, ","),
+    "declaration matches the operations initialize exposes")
 local config = metrics.config({})
 check(config.enabled == true, "enabled by default")
 check(config.registered == true, "registered flag")

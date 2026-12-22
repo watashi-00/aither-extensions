@@ -13,7 +13,7 @@ loads, and its last segment must equal the directory name.
 
 | Extension | Package | Version | Aither | Compatibility |
 | --- | --- | --- | --- | --- |
-| [metrics](metrics/README.md) | `dev.aither.metrics` | 0.1.0 | 0.7.0 | 1 |
+| [metrics](metrics/README.md) | `dev.aither.metrics` | 0.2.0 | 0.7.0 | 1 |
 
 Extensions are trusted Lua code running in the Runtime Lua state. They are
 not sandboxed; only load extensions you trust.
@@ -31,19 +31,19 @@ assets:
 
 A client resolves an official extension by short name to that release,
 downloads the archive, verifies the SHA-256, and only then extracts and
-loads it. Manually, for `metrics` 0.1.0:
+loads it. Manually, for `metrics` 0.2.0:
 
 ```sh
-gh release download metrics-v0.1.0 \
+gh release download metrics-v0.2.0 \
     --repo watashi-00/aither-extensions \
-    --pattern 'metrics-0.1.0.tar.gz*'
-sha256sum -c metrics-0.1.0.tar.gz.sha256
+    --pattern 'metrics-0.2.0.tar.gz*'
+sha256sum -c metrics-0.2.0.tar.gz.sha256
 mkdir -p extensions/metrics
-tar -xzf metrics-0.1.0.tar.gz -C extensions/metrics
+tar -xzf metrics-0.2.0.tar.gz -C extensions/metrics
 ```
 
 The same assets are reachable without `gh` at
-`https://github.com/watashi-00/aither-extensions/releases/download/metrics-v0.1.0/metrics-0.1.0.tar.gz`
+`https://github.com/watashi-00/aither-extensions/releases/download/metrics-v0.2.0/metrics-0.2.0.tar.gz`
 and the matching `.sha256` URL.
 
 ## Development fallback
