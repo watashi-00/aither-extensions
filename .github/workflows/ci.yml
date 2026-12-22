@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Lua
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.4
+
+      - name: Validate distribution index and checksums
+        run: python3 scripts/generate_index.py --check
+
+      - name: Validate manifests
+        run: |
+          lua5.4 - <<'LUA'
+          local pipe = io.popen("ls -1d */manifest.lua 2>/dev/null")
+          local count = 0
+          for path in pipe:lines() do
+              count = count + 1
+              local chunk = assert(loadfile(path, "t", {}))
+              local manifest = chunk()
+              assert(type(manifest) == "table", path .. ": must return a table")
+              assert(type(manifest.name) == "string" and manifest.name ~= "",
+                  path .. ": name")
+              assert(type(manifest.version) == "string"
+                  and manifest.version:match("^%d+%.%d+%.%d+$"),
+                  path .. ": version")
+              assert(type(manifest.aither_version) == "string"
+                  and manifest.aither_version:match("^%d+%.%d+%.%d+$"),
+                  path .. ": aither_version")
+              assert(math.type(manifest.compatibility) == "integer"
+                  and manifest.compatibility >= 1,
+                  path .. ": compatibility")
+              assert(manifest.aither_api == nil,
+                  path .. ": aither_api is no longer supported")
+              local entrypoint = path:gsub("manifest%.lua$",
+                  (manifest.entrypoint or "init") .. ".lua")
+              assert(io.open(entrypoint, "rb"),
+                  path .. ": entrypoint missing: " .. entrypoint)
+              print("manifest ok:", path, manifest.name, manifest.version)
+          end
+          pipe:close()
+          assert(count > 0, "no manifests found")
+          LUA
+
+      - name: Syntax check Lua sources
+        run: |
+          find . -name '*.lua' -not -path './.git/*' -print0 \
+            | xargs -0 -n1 luac5.4 -p
+
+      - name: Run Lua tests
+        run: |
+          for test in */tests/test_*.lua; do
+              echo "== $test"
+              lua5.4 "$test"
+          done

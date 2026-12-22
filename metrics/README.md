@@ -1,0 +1,118 @@
+# dev.aither.metrics
+
+Official metrics extension for the [Aither](https://github.com/watashi-00/Aither)
+Runtime. It consumes the Runtime observability event stream, aggregates it
+into bounded counters, and renders Prometheus text exposition.
+
+The Runtime core does not serve metrics, and this extension does not open a
+socket either. The host application serves the body returned by the `render`
+operation at the configured endpoint, using whatever HTTP stack it already
+has. The configured host, port, and path are revealed through the `config`
+operation so the host can bind and route exactly what was configured.
+
+## Loading
+
+Load the extension before `runtime:start()` so it can register its event
+callback with `runtime:use_event`. Registration freezes at start.
+
+```lua
+local runtime = Aither.new(config)
+runtime:load_extension("extensions/metrics/manifest.lua", {
+    labels = { service = "api" }
+})
+runtime:start()
+
+-- In the host HTTP handler for GET /metrics:
+local rendered = runtime:invoke_extension("dev.aither.metrics", "render", {})
+-- respond with rendered.body and rendered.content_type
+```
+
+If the extension is loaded after start, registration fails without failing
+the load: `config.registered` is `false`, `config.registration_error` says
+why, and the host can feed events manually with the `record` operation, for
+example by draining `runtime:poll_events()`.
+
+## Operations
+
+All operations receive one arguments table and return one table, the same
+contract from Lua, C, and the SDKs.
+
+| Operation | Returns |
+| --- | --- |
+| `render` | `{ body, content_type, endpoint, path, enabled, registered }`. `body` is Prometheus text exposition (version 0.0.4). Optional argument `now` (epoch seconds) pins the aggregation window for tests. |
+| `snapshot` | Structured aggregates: `events`, `tokens`, `cost`, and `duration` arrays of label tuples with `value` (or `sum_ms`/`count`/`mean_ms`), plus `recorded_events`, `overflow_events`, and `series_count`. |
+| `config` | The effective configuration: `enabled`, `registered`, `registration_error`, `host`, `port`, `path`, `endpoint`, `window_seconds`, `collectors`, `labels`, `max_series`, `max_label_value_bytes`, and counters. |
+| `record` | Feeds one observability event manually, as `{ event = {...} }` or the bare event table. Returns `{ recorded = true }`, or `{ recorded = false, reason = "disabled" }`. |
+
+## Metrics
+
+| Metric | Type | Labels |
+| --- | --- | --- |
+| `aither_events_total` | counter | `type`, `operation`, `outcome`, `provider`, `model` |
+| `aither_tokens_total` | counter | `type`, `operation`, `provider`, `model`, `kind` (`prompt`, `completion`, `total`) |
+| `aither_cost_total` | counter | `type`, `operation`, `provider`, `model`, `currency` |
+| `aither_duration_milliseconds` | summary (`_sum`, `_count`) | `type`, `operation`, `outcome`, `provider`, `model` |
+| `aither_metrics_series` | gauge | series retained across all families |
+| `aither_metrics_overflow_events_total` | counter | events folded into overflow series |
+
+Token and cost series only appear when the provider reported usage and the
+host price table priced the call; absent data stays absent, never zero
+filled. Extra configured labels are added to every series.
+
+## Configuration
+
+Resolution order, later sources winning: built-in defaults,
+`AITHER_METRICS*` environment variables, then the config table passed to
+`load_extension`. Unknown config keys and invalid values fail the load with
+a named error. No SDK needs to know these names; they are read by the
+extension itself.
+
+| Config key | Environment | Default | Meaning |
+| --- | --- | --- | --- |
+| `enabled` | `AITHER_METRICS`, `AITHER_METRICS_ENABLED` | `true` | Master switch. Disabled extensions do not register and record nothing, but `render` still returns valid exposition text. |
+| `endpoint` | `AITHER_METRICS`, `AITHER_METRICS_ENDPOINT` | derived | An absolute path (`/metrics`) or an `http(s)://host[:port][/path]` URL setting host, port, and path at once. |
+| `path` | `AITHER_METRICS_PATH` | `/metrics` | Path the host should serve `render` on. |
+| `host` | `AITHER_METRICS_HOST` | `127.0.0.1` | Host the endpoint describes. |
+| `port` | `AITHER_METRICS_PORT` | `9464` | Port the endpoint describes. |
+| `window_seconds` | `AITHER_METRICS_WINDOW_SECONDS` | `0` | Aggregation window. `0` is cumulative since load; a positive value keeps only buckets inside the trailing window, so counters can decrease between scrapes. Prefer `0` with Prometheus `rate()`. |
+| `collectors` | `AITHER_METRICS_COLLECTORS` | all on | Which families aggregate: `events`, `usage`, `cost`, `duration`. Config accepts a toggle map (`{ cost = false }`) or a selection list (`{ "events" }`); the environment takes a comma separated list. |
+| `labels` | `AITHER_METRICS_LABELS` | none | Extra labels added to every series, at most 16. Names must match `[a-zA-Z_][a-zA-Z0-9_]*` and must not reuse an event dimension name. Environment form is `name=value,name=value`. |
+| `max_series` | `AITHER_METRICS_MAX_SERIES` | `512` | Distinct label tuples retained per family before folding into the `__overflow__` series. |
+| `max_label_value_bytes` | none | `128` | Label values are truncated to this many bytes. |
+
+`AITHER_METRICS` accepts `on`/`off` (also `true`/`false`, `1`/`0`,
+`yes`/`no`, `disabled`), an absolute path, or a full URL. A path or URL
+also enables the extension.
+
+## Cardinality bounds
+
+Label values come from event fields, so they are treated as untrusted for
+cardinality: values are truncated, control characters are blanked, and each
+family retains at most `max_series` tuples. Extra tuples fold into a single
+series whose dimension labels are `__overflow__`, counted by
+`aither_metrics_overflow_events_total`, so overflow is visible instead of
+silent. Label values are escaped per the Prometheus exposition format
+(backslash, quote, newline).
+
+## Installing
+
+Through the distribution index in the repository root, through LuaRocks:
+
+```sh
+luarocks --lua-version 5.5 --tree .luarocks make aither-metrics-0.1.0-1.rockspec
+```
+
+or by copying this directory next to the host application and loading its
+`manifest.lua`. Extensions are trusted code running in the Runtime Lua
+state; only load extensions you trust.
+
+## Tests
+
+```sh
+lua metrics/tests/test_metrics.lua
+```
+
+## Versions
+
+Extension `0.1.0`, built and tested against Aither `0.7.0`, extension
+compatibility level `1`. Apache-2.0, same as Aither.
