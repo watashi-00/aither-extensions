@@ -96,15 +96,40 @@ silent. Label values are escaped per the Prometheus exposition format
 
 ## Installing
 
-Through the distribution index in the repository root, through LuaRocks:
+Officially, by short name through the GitHub Release tagged
+`metrics-v0.1.0`. Download the archive and its checksum, verify the
+SHA-256, and only then extract and load it. `manifest.lua` sits at the
+archive root and is the single source of truth for the extension name and
+version; there is no committed distribution index.
+
+```sh
+gh release download metrics-v0.1.0 \
+    --repo watashi-00/aither-extensions \
+    --pattern 'metrics-0.1.0.tar.gz*'
+sha256sum -c metrics-0.1.0.tar.gz.sha256
+mkdir -p extensions/metrics
+tar -xzf metrics-0.1.0.tar.gz -C extensions/metrics
+```
+
+For unreleased development code, pin the repository by full commit SHA
+instead of a branch name, then load `metrics/manifest.lua` from that tree:
+
+```sh
+git clone https://github.com/watashi-00/aither-extensions.git
+git -C aither-extensions checkout <full-commit-sha>
+```
+
+LuaRocks is a community channel, not the official distribution. The
+rockspec in this directory lets anyone build the extension as a rock:
 
 ```sh
 luarocks --lua-version 5.5 --tree .luarocks make aither-metrics-0.1.0-1.rockspec
 ```
 
-or by copying this directory next to the host application and loading its
-`manifest.lua`. Extensions are trusted code running in the Runtime Lua
-state; only load extensions you trust.
+Check who published a rock and which version it carries before trusting
+it. Copying this directory next to the host application and loading its
+`manifest.lua` also works. Extensions are trusted code running in the
+Runtime Lua state; only load extensions you trust.
 
 ## Tests
 

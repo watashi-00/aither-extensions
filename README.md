@@ -3,7 +3,13 @@
 Official extensions for the [Aither](https://github.com/watashi-00/Aither)
 Runtime. Each top-level directory is one extension: a `manifest.lua`
 declaring its name, its own version, the Aither version it targets, and its
-extension compatibility level, plus its Lua entrypoint.
+extension compatibility level, plus its Lua entrypoint. `manifest.lua` is
+the single source of truth for that identity. There is no committed
+distribution index.
+
+The directory name is the extension short name, used to address it in tags
+and release assets. The manifest `name` is the package identity the Runtime
+loads, and its last segment must equal the directory name.
 
 | Extension | Package | Version | Aither | Compatibility |
 | --- | --- | --- | --- | --- |
@@ -12,52 +18,74 @@ extension compatibility level, plus its Lua entrypoint.
 Extensions are trusted Lua code running in the Runtime Lua state. They are
 not sandboxed; only load extensions you trust.
 
-## Distribution index
+## Official distribution
 
-`index.json` at the repository root is the distribution contract. Each entry
-names an extension and lists every file in its directory with a SHA-256:
+Official extensions are distributed by short name through GitHub Releases,
+one extension per release. A release is tagged `<name>-v<version>`, where
+`<version>` equals the version in `<name>/manifest.lua`, and carries two
+assets:
 
-```json
-{
-  "entries": [
-    {
-      "name": "metrics",
-      "package": "dev.aither.metrics",
-      "version": "0.1.0",
-      "aither_version": "0.7.0",
-      "compatibility": 1,
-      "path": "metrics",
-      "files": [
-        { "path": "metrics/manifest.lua", "sha256": "..." }
-      ]
-    }
-  ]
-}
-```
+- `<name>-<version>.tar.gz`, the extension directory with `manifest.lua`
+  at the archive root;
+- `<name>-<version>.tar.gz.sha256`, its SHA-256 checksum.
 
-A client downloads each file from
-`https://raw.githubusercontent.com/watashi-00/aither-extensions/main/<path>`,
-verifies its SHA-256 against the index, and only then loads the extension.
-The index is generated, never edited by hand:
+A client resolves an official extension by short name to that release,
+downloads the archive, verifies the SHA-256, and only then extracts and
+loads it. Manually, for `metrics` 0.1.0:
 
 ```sh
-python3 scripts/generate_index.py          # regenerate index.json
-python3 scripts/generate_index.py --check  # fail if index.json is stale
+gh release download metrics-v0.1.0 \
+    --repo watashi-00/aither-extensions \
+    --pattern 'metrics-0.1.0.tar.gz*'
+sha256sum -c metrics-0.1.0.tar.gz.sha256
+mkdir -p extensions/metrics
+tar -xzf metrics-0.1.0.tar.gz -C extensions/metrics
 ```
 
-CI runs the check on every push, validates each manifest, and runs the Lua
-tests of every extension.
+The same assets are reachable without `gh` at
+`https://github.com/watashi-00/aither-extensions/releases/download/metrics-v0.1.0/metrics-0.1.0.tar.gz`
+and the matching `.sha256` URL.
+
+## Development fallback
+
+Code that has no release yet is pinned by full commit SHA, never by branch
+name, so what was fetched cannot move afterwards:
+
+```sh
+git clone https://github.com/watashi-00/aither-extensions.git
+git -C aither-extensions checkout <full-commit-sha>
+```
+
+or as a source archive from
+`https://github.com/watashi-00/aither-extensions/archive/<full-commit-sha>.tar.gz`.
+There is no checksum asset on this path; the commit SHA is the integrity
+anchor, and the `manifest.lua` inside the tree states the version actually
+fetched. Prefer a release asset whenever one exists.
+
+## LuaRocks
+
+LuaRocks is a community channel, not the official distribution. Each
+extension directory carries a rockspec so the community can build and
+publish it there. Check who published a rock and which version it carries
+before trusting it; the official bytes are the release archive and its
+SHA-256 above.
 
 ## Adding an extension
 
 1. Create a directory with `manifest.lua`, `init.lua`, a LuaRocks rockspec,
-   a README, and tests under `tests/`.
-2. Run `python3 scripts/generate_index.py` and commit the updated
-   `index.json` with the extension.
-3. Keep the manifest versions honest: `version` is the extension version,
+   a README, and tests under `tests/`. The last segment of the manifest
+   `name` must equal the directory name.
+2. Keep the manifest versions honest: `version` is the extension version,
    `aither_version` is the Aither release it was built and tested against,
    and `compatibility` is the extension compatibility level that gates
-   loading.
+   loading. Nothing else records these values; there is no index to
+   regenerate or commit.
+3. CI validates every manifest (name, folder, version) and runs the Lua
+   tests of every extension.
+4. To release, tag `<name>-v<version>` with the version from the manifest.
+   The release workflow validates the manifest against the tag, runs the
+   extension tests, packages `<name>-<version>.tar.gz` with `manifest.lua`
+   at the root plus its `.sha256`, and publishes the GitHub Release.
 
 ## License
 

@@ -1,0 +1,106 @@
+name: Release
+
+# One extension per release. Tag <name>-v<version>, where <name> is the
+# extension folder (its short name) and <version> must equal the version in
+# <name>/manifest.lua, the single source of truth for the extension.
+on:
+  push:
+    tags:
+      - "*-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Lua
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.4
+
+      - name: Parse tag
+        id: tag
+        run: |
+          name="${GITHUB_REF_NAME%-v*}"
+          version="${GITHUB_REF_NAME##*-v}"
+          if ! [[ "$name" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+              echo "invalid extension name in tag: $GITHUB_REF_NAME" >&2
+              exit 1
+          fi
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "invalid version in tag: $GITHUB_REF_NAME" >&2
+              exit 1
+          fi
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Validate manifest against tag
+        id: manifest
+        run: |
+          lua5.4 scripts/validate_manifests.lua \
+              "${{ steps.tag.outputs.name }}" \
+              "${{ steps.tag.outputs.version }}" >> "$GITHUB_OUTPUT"
+
+      - name: Run extension tests
+        run: |
+          shopt -s nullglob
+          tests=( "${{ steps.tag.outputs.name }}"/tests/test_*.lua )
+          test "${#tests[@]}" -gt 0
+          for test_file in "${tests[@]}"; do
+              echo "== $test_file"
+              lua5.4 "$test_file"
+          done
+
+      - name: Package extension
+        id: package
+        run: |
+          name="${{ steps.tag.outputs.name }}"
+          version="${{ steps.tag.outputs.version }}"
+          archive="$name-$version.tar.gz"
+          mapfile -t files < <(cd "$name" && find . -type f -printf '%P\n' | LC_ALL=C sort)
+          tar --sort=name --owner=0 --group=0 --numeric-owner \
+              --mtime="@$(git log -1 --format=%ct)" \
+              -cf - -C "$name" "${files[@]}" | gzip -n > "$archive"
+          tar -tzf "$archive" | grep -qx "manifest.lua"
+          sha256sum "$archive" > "$archive.sha256"
+          sha256sum -c "$archive.sha256"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="${{ steps.tag.outputs.name }}"
+          version="${{ steps.tag.outputs.version }}"
+          archive="${{ steps.package.outputs.archive }}"
+          cat > release-notes.md <<EOF
+          Official \`$name\` extension release.
+
+          - Package: \`${{ steps.manifest.outputs.name }}\`
+          - Version: \`$version\`
+          - Aither: \`${{ steps.manifest.outputs.aither_version }}\`
+          - Compatibility level: \`${{ steps.manifest.outputs.compatibility }}\`
+
+          \`$archive\` contains the extension with \`manifest.lua\` at the
+          archive root. Verify it against \`$archive.sha256\` before
+          extracting or loading anything:
+
+          \`\`\`sh
+          sha256sum -c $archive.sha256
+          mkdir -p extensions/$name
+          tar -xzf $archive -C extensions/$name
+          \`\`\`
+          EOF
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+              gh release upload "$GITHUB_REF_NAME" \
+                  "$archive" "$archive.sha256" --clobber
+          else
+              gh release create "$GITHUB_REF_NAME" \
+                  "$archive" "$archive.sha256" \
+                  --title "$name $version" \
+                  --notes-file release-notes.md
+          fi
