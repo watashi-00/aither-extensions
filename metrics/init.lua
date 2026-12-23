@@ -199,10 +199,19 @@ local function initialize(runtime, config, getenv)
             or (kind == "number" and not is_finite_number(value)) then
             value = fallback
         end
-        return {
-            name = name,
-            value = bound_value(value, resolved.max_label_value_bytes)
-        }
+        local bounded = bound_value(value, resolved.max_label_value_bytes)
+        -- The overflow series carries OVERFLOW in every dimension, so a
+        -- legitimate value equal to the marker would collide with it in
+        -- series_key. Escape marker-shaped values (the marker followed
+        -- only by underscores) with one more underscore: the mapping is
+        -- injective over that set, the exact marker stays unique to the
+        -- overflow series, and escaping after bounding means truncation
+        -- cannot recreate the marker. The escaped value may exceed
+        -- max_label_value_bytes by that one byte.
+        if string.match(bounded, "^__overflow__(_*)$") then
+            bounded = bounded .. "_"
+        end
+        return { name = name, value = bounded }
     end
 
     local function record(event)
