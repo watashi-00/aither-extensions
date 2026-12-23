@@ -1,8 +1,8 @@
 package = "aither-metrics"
-version = "0.1.0-1"
+version = "0.2.0-1"
 source = {
     url = "git+https://github.com/watashi-00/aither-extensions.git",
-    tag = "metrics-v0.1.0",
+    tag = "metrics-v0.2.0",
     dir = "aither-extensions/metrics"
 }
 description = {
@@ -20,6 +20,8 @@ build = {
     type = "builtin",
     modules = {
         ["aither.extensions.metrics"] = "init.lua",
-        ["aither.extensions.metrics.manifest"] = "manifest.lua"
+        ["aither.extensions.metrics.manifest"] = "manifest.lua",
+        ["aither.extensions.metrics.functions"] = "functions.lua",
+        ["aither_metrics.config"] = "aither_metrics/config.lua"
     }
 }
