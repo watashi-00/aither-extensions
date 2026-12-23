@@ -51,7 +51,7 @@ end
 
 -- Manifest declares the three versions.
 check(manifest.name == "dev.aither.metrics", "manifest name")
-check(manifest.version == "0.2.0", "manifest version")
+check(manifest.version == "0.2.1", "manifest version")
 check(manifest.aither_version == "0.7.0", "manifest aither_version")
 check(manifest.compatibility == 1, "manifest compatibility")
 check(manifest.entrypoint == "init", "manifest entrypoint")
@@ -182,15 +182,20 @@ check(#snapshot.cost == 1 and snapshot.cost[1].value == 0.002,
 check(snapshot.duration[1].count >= 1 and snapshot.duration[1].mean_ms > 0,
     "snapshot duration mean")
 
--- Manual record accepts both {event = ...} and a bare event table.
+-- Manual record takes the declared {event = ...} shape only.
 local manual = extension.initialize({}, {}, no_env)
 check(manual.config({}).registered == false, "no use_event, not registered")
 contains(manual.config({}).registration_error, "record",
     "registration error explains manual record")
 check(manual.record({ event = { type = "retry", timestamp = 5 } }).recorded,
     "record wrapped event")
-check(manual.record({ type = "retry", timestamp = 6 }).recorded,
-    "record bare event")
+check(not pcall(manual.record, { type = "retry", timestamp = 6 }),
+    "record bare event rejected")
+check(not pcall(manual.record, {}), "record without event rejected")
+check(not pcall(manual.record, { event = "retry" }),
+    "record non-table event rejected")
+check(manual.snapshot({}).recorded_events == 1,
+    "rejected records are not counted")
 contains(manual.render({}).body, 'type="retry"', "manual events rendered")
 
 -- Registration failure (loaded after start) does not fail initialize.
@@ -203,7 +208,7 @@ local late = extension.initialize(frozen, {}, no_env)
 check(late.config({}).registered == false, "frozen registry not registered")
 contains(late.config({}).registration_error, "registry_frozen",
     "frozen error surfaced in config")
-check(late.record({ type = "provider", timestamp = 1 }).recorded,
+check(late.record({ event = { type = "provider", timestamp = 1 } }).recorded,
     "late load still records manually")
 
 -- Disabled: no registration, record is a no-op, render stays valid.
@@ -211,7 +216,8 @@ local disabled_runtime = fake_runtime()
 local disabled = extension.initialize(disabled_runtime,
     { enabled = false }, no_env)
 check(#disabled_runtime.callbacks == 0, "disabled does not register")
-local refused = disabled.record({ type = "provider", timestamp = 1 })
+local refused = disabled.record(
+    { event = { type = "provider", timestamp = 1 } })
 check(refused.recorded == false and refused.reason == "disabled",
     "disabled record refused")
 contains(disabled.render({}).body, "aither_metrics_series",
@@ -255,10 +261,10 @@ check(toggled.config({}).collectors.cost == false
 local selected = extension.initialize(fake_runtime(),
     { collectors = { "events" } }, no_env)
 check(selected.config({}).collectors.usage == false, "array selection")
-selected.record({
+selected.record({ event = {
     type = "provider", timestamp = 1,
     usage = { prompt_tokens = 3 }, duration_ms = 1
-})
+} })
 check(string.find(selected.render({}).body, "aither_tokens_total", 1, true)
     == nil, "unselected collector not rendered")
 
@@ -266,10 +272,10 @@ check(string.find(selected.render({}).body, "aither_tokens_total", 1, true)
 local escaping = extension.initialize(fake_runtime(), {
     max_label_value_bytes = 16
 }, no_env)
-escaping.record({
+escaping.record({ event = {
     type = "provider", operation = "chat", outcome = "success",
     provider = 'a"b\\c\nd', model = string.rep("x", 64), timestamp = 1
-})
+} })
 local escaped_body = escaping.render({}).body
 contains(escaped_body, 'provider="a\\"b\\\\c\\nd"', "label value escaped")
 check(string.find(escaped_body, string.rep("x", 17), 1, true) == nil,
@@ -279,10 +285,10 @@ check(string.find(escaped_body, string.rep("x", 17), 1, true) == nil,
 local bounded = extension.initialize(fake_runtime(),
     { max_series = 2, collectors = { "events" } }, no_env)
 for index = 1, 5 do
-    bounded.record({
+    bounded.record({ event = {
         type = "provider", operation = "chat", outcome = "success",
         provider = "p" .. index, model = "m", timestamp = index
-    })
+    } })
 end
 local bounded_snapshot = bounded.snapshot({})
 check(#bounded_snapshot.events == 3, "two series plus overflow")
@@ -293,16 +299,116 @@ contains(bounded.render({}).body, 'provider="__overflow__"',
 -- Aggregation window prunes old buckets.
 local windowed = extension.initialize(fake_runtime(),
     { window_seconds = 60, collectors = { "events" } }, no_env)
-windowed.record({ type = "provider", timestamp = 1000 })
-windowed.record({ type = "provider", timestamp = 1000 + 3600 })
+windowed.record({ event = { type = "provider", timestamp = 1000 } })
+windowed.record({ event = { type = "provider", timestamp = 1000 + 3600 } })
 local window_snapshot = windowed.snapshot({ now = 1000 + 3600 })
 check(#window_snapshot.events == 1
     and window_snapshot.events[1].value == 1, "old bucket pruned")
 local cumulative = extension.initialize(fake_runtime(),
     { collectors = { "events" } }, no_env)
-cumulative.record({ type = "provider", timestamp = 1000 })
-cumulative.record({ type = "provider", timestamp = 1000 + 3600 })
+cumulative.record({ event = { type = "provider", timestamp = 1000 } })
+cumulative.record({ event = { type = "provider", timestamp = 1000 + 3600 } })
 check(cumulative.snapshot({}).events[1].value == 2, "cumulative by default")
+
+-- Endpoint scheme is preserved and IPv6 hosts are supported.
+local secure = extension.initialize(fake_runtime(),
+    { endpoint = "HTTPS://example.com:8443/metrics" }, no_env)
+check(secure.config({}).endpoint == "https://example.com:8443/metrics",
+    "https scheme preserved in config")
+check(secure.render({}).endpoint == "https://example.com:8443/metrics",
+    "https scheme preserved in render")
+local secure_env = extension.initialize(fake_runtime(), { path = "/only" },
+    env_of({ AITHER_METRICS = "https://example.com:8443/m" }))
+check(secure_env.config({}).endpoint == "https://example.com:8443/only",
+    "config path keeps env https scheme")
+local v6 = extension.initialize(fake_runtime(), { host = "::1" }, no_env)
+check(v6.config({}).host == "::1"
+    and v6.config({}).endpoint == "http://[::1]:9464/metrics",
+    "IPv6 host bracketed in endpoint")
+local v6_url = extension.initialize(fake_runtime(),
+    { endpoint = "http://[2001:db8::1]:9999/m" }, no_env)
+check(v6_url.config({}).host == "2001:db8::1"
+    and v6_url.config({}).endpoint == "http://[2001:db8::1]:9999/m",
+    "IPv6 endpoint URL parsed")
+check(not pcall(extension.initialize, fake_runtime(),
+    { host = "example.com:9464" }, no_env),
+    "host with port rejected")
+check(not pcall(extension.initialize, fake_runtime(),
+    { host = "1::2::3" }, no_env), "invalid IPv6 rejected")
+
+-- Snapshot extra labels are bounded like rendered labels, and names
+-- colliding with snapshot value fields are reserved.
+local long_label = extension.initialize(fake_runtime(),
+    { labels = { service = string.rep("y", 200) } }, no_env)
+long_label.record({ event = { type = "provider", timestamp = 1 } })
+check(#long_label.snapshot({}).events[1].service == 128,
+    "snapshot extra label bounded to max bytes")
+for _, reserved in ipairs({ "value", "count", "sum_ms", "mean_ms" }) do
+    check(not pcall(extension.initialize, fake_runtime(),
+        { labels = { [reserved] = "x" } }, no_env),
+        "label " .. reserved .. " reserved")
+end
+
+-- Carriage returns are blanked; they have no exposition escape.
+local carriage = extension.initialize(fake_runtime(), {}, no_env)
+carriage.record({ event = {
+    type = "provider", provider = "a\rb", timestamp = 1
+} })
+check(string.find(carriage.render({}).body, "\r", 1, true) == nil,
+    "no raw carriage return in exposition")
+contains(carriage.render({}).body, 'provider="a b"',
+    "carriage return blanked in label value")
+
+-- Cardinality bound holds across retained window buckets, and
+-- overflow_events counts folded events once across families.
+local bucketed = extension.initialize(fake_runtime(), {
+    window_seconds = 60, max_series = 2, collectors = { "events" }
+}, no_env)
+for index = 1, 2 do
+    bucketed.record({ event = {
+        type = "provider", provider = "a" .. index, timestamp = 1000
+    } })
+    bucketed.record({ event = {
+        type = "provider", provider = "b" .. index, timestamp = 1061
+    } })
+end
+local bucketed_snapshot = bucketed.snapshot({ now = 1061 })
+check(#bucketed_snapshot.events == 3,
+    "merged series bounded across buckets")
+check(bucketed_snapshot.overflow_events == 2,
+    "one overflow count per folded event across buckets")
+local multi_family = extension.initialize(fake_runtime(),
+    { max_series = 1 }, no_env)
+for index = 1, 2 do
+    multi_family.record({ event = {
+        type = "provider", provider = "p" .. index, timestamp = index,
+        usage = { prompt_tokens = 1, completion_tokens = 1,
+            total_tokens = 2 },
+        cost = { amount = 1, currency = "USD" }, duration_ms = 1
+    } })
+end
+check(multi_family.snapshot({}).overflow_events == 2,
+    "overflow counted once per event across families")
+
+-- Non-finite values never reach buckets, series, or the exposition.
+local finite = extension.initialize(fake_runtime(),
+    { window_seconds = 60 }, no_env)
+check(finite.record({ event = {
+    type = "provider", timestamp = 0 / 0
+} }).recorded, "NaN timestamp falls back instead of crashing")
+finite.record({ event = {
+    type = "provider", timestamp = 1000,
+    usage = { prompt_tokens = math.huge },
+    cost = { amount = math.huge, currency = "USD" },
+    duration_ms = math.huge
+} })
+local finite_body = finite.render({ now = math.huge }).body
+check(string.find(finite_body, " inf", 1, true) == nil,
+    "no infinite sample in exposition")
+check(#finite.snapshot({ now = 1000 }).events >= 1,
+    "render with infinite now does not wipe buckets")
+check(not pcall(extension.initialize, fake_runtime(),
+    { window_seconds = 0 / 0 }, no_env), "NaN window rejected")
 
 -- Invalid configuration fails loudly at initialize.
 local invalid = {

@@ -22,7 +22,10 @@ local OVERFLOW = "__overflow__"
 -- name cannot explode cardinality or break the exposition format.
 local function bound_value(value, max_bytes)
     local text = tostring(value)
-    text = string.gsub(text, "[%z\1-\8\11\12\14-\31\127]", " ")
+    -- Blank control characters except tab and newline; newline is
+    -- escaped by escape_label_value, and a raw carriage return has no
+    -- valid escape in the exposition format.
+    text = string.gsub(text, "[%z\1-\8\11-\31\127]", " ")
     if #text > max_bytes then
         text = string.sub(text, 1, max_bytes)
         -- Do not split a UTF-8 sequence at the cut point.
@@ -45,6 +48,11 @@ local function escape_label_value(value)
     escaped = string.gsub(escaped, '"', '\\"')
     escaped = string.gsub(escaped, "\n", "\\n")
     return escaped
+end
+
+local function is_finite_number(value)
+    return type(value) == "number" and value == value
+        and value ~= math.huge and value ~= -math.huge
 end
 
 local function format_number(value)
@@ -83,6 +91,23 @@ local function initialize(runtime, config, getenv)
         latest_timestamp = nil
     }
 
+    local function endpoint_url()
+        local host = resolved.host
+        if string.find(host, ":", 1, true) then
+            host = "[" .. host .. "]"
+        end
+        return resolved.scheme .. "://" .. host .. ":"
+            .. resolved.port .. resolved.path
+    end
+
+    local function resolve_now(arguments)
+        local now = arguments and arguments.now
+        if not is_finite_number(now) then
+            now = state.latest_timestamp or os.time()
+        end
+        return now
+    end
+
     local function bucket_for(timestamp)
         local key = 0
         if resolved.window_seconds > 0 then
@@ -117,17 +142,31 @@ local function initialize(runtime, config, getenv)
         return table.concat(parts, "\0")
     end
 
-    -- Adds to one series in a family map, folding into the overflow series
-    -- when the family already holds max_series distinct label tuples.
-    local function add_series(family, dimensions, amount, is_duration)
+    -- Adds to one series in a bucket family map, folding into the
+    -- overflow series when the family already holds max_series distinct
+    -- label tuples across all retained buckets, so the merged view never
+    -- exceeds the bound either. Returns true when the addition folded.
+    local function add_series(bucket, family_name, dimensions, amount,
+            is_duration)
+        local family = bucket[family_name]
         local key = series_key(dimensions)
         local series = family[key]
+        local folded = false
         if series == nil then
-            local count = 0
-            for _ in pairs(family) do
-                count = count + 1
+            local seen = {}
+            local distinct = 0
+            for _, retained in pairs(state.buckets) do
+                for retained_key in pairs(retained[family_name]) do
+                    if not seen[retained_key] then
+                        seen[retained_key] = true
+                        distinct = distinct + 1
+                    end
+                end
             end
-            if count >= resolved.max_series then
+            if seen[key] or distinct < resolved.max_series then
+                series = { dimensions = dimensions, value = 0, count = 0 }
+                family[key] = series
+            else
                 local overflow_dimensions = {}
                 for index, dimension in ipairs(dimensions) do
                     overflow_dimensions[index] = {
@@ -142,20 +181,22 @@ local function initialize(runtime, config, getenv)
                     }
                     family[key] = series
                 end
-                state.overflow_events = state.overflow_events + 1
-            else
-                series = { dimensions = dimensions, value = 0, count = 0 }
-                family[key] = series
+                folded = true
             end
         end
         series.value = series.value + amount
         if is_duration then
             series.count = series.count + 1
         end
+        return folded
     end
 
     local function dimension(name, value, fallback)
-        if value == nil or value == "" then
+        local kind = type(value)
+        if value == nil or value == ""
+            or (kind ~= "string" and kind ~= "number"
+                and kind ~= "boolean")
+            or (kind == "number" and not is_finite_number(value)) then
             value = fallback
         end
         return {
@@ -172,7 +213,7 @@ local function initialize(runtime, config, getenv)
             Config.fail("record expects an event table")
         end
         local timestamp = event.timestamp
-        if type(timestamp) ~= "number" then
+        if not is_finite_number(timestamp) then
             timestamp = os.time()
         end
         if state.latest_timestamp == nil
@@ -188,8 +229,11 @@ local function initialize(runtime, config, getenv)
             dimension("provider", event.provider, ""),
             dimension("model", event.model, "")
         }
+        -- overflow_events counts events that folded in at least one
+        -- family, not individual series additions.
+        local folded = false
         if resolved.collectors.events then
-            add_series(bucket.events, base, 1, false)
+            folded = add_series(bucket, "events", base, 1, false) or folded
         end
         if resolved.collectors.usage and type(event.usage) == "table" then
             local kinds = {
@@ -198,28 +242,34 @@ local function initialize(runtime, config, getenv)
                 { "total", event.usage.total_tokens }
             }
             for _, entry in ipairs(kinds) do
-                if type(entry[2]) == "number" and entry[2] >= 0 then
+                if is_finite_number(entry[2]) and entry[2] >= 0 then
                     local dimensions = {
                         base[1], base[2], base[4], base[5],
                         { name = "kind", value = entry[1] }
                     }
-                    add_series(bucket.tokens, dimensions, entry[2], false)
+                    folded = add_series(bucket, "tokens", dimensions,
+                        entry[2], false) or folded
                 end
             end
         end
         if resolved.collectors.cost and type(event.cost) == "table"
-            and type(event.cost.amount) == "number"
+            and is_finite_number(event.cost.amount)
             and event.cost.amount >= 0 then
             local dimensions = {
                 base[1], base[2], base[4], base[5],
                 dimension("currency", event.cost.currency, "unknown")
             }
-            add_series(bucket.cost, dimensions, event.cost.amount, false)
+            folded = add_series(bucket, "cost", dimensions,
+                event.cost.amount, false) or folded
         end
         if resolved.collectors.duration
-            and type(event.duration_ms) == "number"
+            and is_finite_number(event.duration_ms)
             and event.duration_ms >= 0 then
-            add_series(bucket.duration, base, event.duration_ms, true)
+            folded = add_series(bucket, "duration", base,
+                event.duration_ms, true) or folded
+        end
+        if folded then
+            state.overflow_events = state.overflow_events + 1
         end
         state.recorded_events = state.recorded_events + 1
         return { recorded = true }
@@ -291,8 +341,7 @@ local function initialize(runtime, config, getenv)
             host = resolved.host,
             port = resolved.port,
             path = resolved.path,
-            endpoint = "http://" .. resolved.host .. ":"
-                .. resolved.port .. resolved.path,
+            endpoint = endpoint_url(),
             window_seconds = resolved.window_seconds,
             collectors = collectors,
             labels = labels,
@@ -304,11 +353,7 @@ local function initialize(runtime, config, getenv)
     end
 
     local function render(arguments)
-        arguments = arguments or {}
-        local now = arguments.now
-        if type(now) ~= "number" then
-            now = state.latest_timestamp or os.time()
-        end
+        local now = resolve_now(arguments)
         local families = merged(now)
         local lines = {}
         local function family_block(help, metric, metric_type, samples)
@@ -382,8 +427,7 @@ local function initialize(runtime, config, getenv)
         return {
             content_type = "text/plain; version=0.0.4; charset=utf-8",
             body = table.concat(lines, "\n") .. "\n",
-            endpoint = "http://" .. resolved.host .. ":"
-                .. resolved.port .. resolved.path,
+            endpoint = endpoint_url(),
             path = resolved.path,
             enabled = resolved.enabled,
             registered = state.registered
@@ -391,11 +435,7 @@ local function initialize(runtime, config, getenv)
     end
 
     local function snapshot(arguments)
-        arguments = arguments or {}
-        local now = arguments.now
-        if type(now) ~= "number" then
-            now = state.latest_timestamp or os.time()
-        end
+        local now = resolve_now(arguments)
         local families = merged(now)
         local function flatten(family, is_duration)
             local entries = {}
@@ -405,7 +445,8 @@ local function initialize(runtime, config, getenv)
                     entry[dimension_entry.name] = dimension_entry.value
                 end
                 for _, name in ipairs(extra_label_names) do
-                    entry[name] = resolved.labels[name]
+                    entry[name] = bound_value(resolved.labels[name],
+                        resolved.max_label_value_bytes)
                 end
                 if is_duration then
                     entry.sum_ms = series.value
@@ -440,10 +481,19 @@ local function initialize(runtime, config, getenv)
         }
     end
 
-    if resolved.enabled and type(runtime) == "table"
-        and type(runtime.use_event) == "function" then
+    local use_event = nil
+    if resolved.enabled
+        and (type(runtime) == "table" or type(runtime) == "userdata") then
+        local ok, value = pcall(function()
+            return runtime.use_event
+        end)
+        if ok and type(value) == "function" then
+            use_event = value
+        end
+    end
+    if use_event ~= nil then
         local ok, err = pcall(function()
-            runtime:use_event(function(event)
+            use_event(runtime, function(event)
                 record(event)
             end)
         end)
@@ -467,11 +517,14 @@ local function initialize(runtime, config, getenv)
             return effective_config()
         end,
         record = function(arguments)
-            arguments = arguments or {}
-            if type(arguments.event) == "table" then
-                return record(arguments.event)
+            -- The declared contract is { event = {...} }; a bare event
+            -- table is rejected at the declaration boundary, so it is
+            -- rejected here too instead of recording an unknown event.
+            if type(arguments) ~= "table"
+                or type(arguments.event) ~= "table" then
+                Config.fail("record expects { event = {...} }")
             end
-            return record(arguments)
+            return record(arguments.event)
         end
     }
 end

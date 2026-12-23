@@ -11,9 +11,13 @@ for _, name in ipairs(COLLECTORS) do
     COLLECTOR_SET[name] = true
 end
 
+-- Event dimension names, plus the snapshot entry value fields: an extra
+-- label reusing one of those names would be overwritten by the value in
+-- snapshot entries, so it is rejected instead of silently dropped.
 local RESERVED_LABELS = {
     type = true, operation = true, outcome = true, provider = true,
-    model = true, kind = true, currency = true
+    model = true, kind = true, currency = true,
+    value = true, count = true, sum_ms = true, mean_ms = true
 }
 
 local MAX_EXTRA_LABELS = 16
@@ -66,9 +70,66 @@ local function validate_path(path, source)
     return path
 end
 
+-- Structural IPv6 check: hex groups separated by colons, at most one
+-- "::" compression, and an optional dotted IPv4 tail counting as two
+-- groups. Zone identifiers are not accepted.
+local function is_ipv6(value)
+    if string.find(value, "[^%x:.]")
+        or string.find(value, ":::", 1, true)
+        or (string.find(value, ".", 1, true)
+            and not string.match(value, ":%d+%.%d+%.%d+%.%d+$")) then
+        return false
+    end
+    local _, compressions = string.gsub(value, "::", "")
+    if compressions > 1 then
+        return false
+    end
+    if (string.sub(value, 1, 1) == ":"
+            and string.sub(value, 1, 2) ~= "::")
+        or (string.sub(value, -1) == ":"
+            and string.sub(value, -2) ~= "::") then
+        return false
+    end
+    local groups = 0
+    for group in string.gmatch(value, "[^:]+") do
+        if string.find(group, ".", 1, true) then
+            local a, b, c, d = string.match(group,
+                "^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+            if a == nil or tonumber(a) > 255 or tonumber(b) > 255
+                or tonumber(c) > 255 or tonumber(d) > 255 then
+                return false
+            end
+            groups = groups + 2
+        elseif #group > 4 then
+            return false
+        else
+            groups = groups + 1
+        end
+    end
+    if compressions == 1 then
+        return groups < 8
+    end
+    return groups == 8
+end
+
 local function validate_host(host, source)
-    if type(host) ~= "string" or host == ""
-        or string.find(host, "[%s/:?#@]") then
+    if type(host) ~= "string" or host == "" then
+        fail(source .. " must be a host name or address without a port")
+    end
+    local bracketed = string.match(host, "^%[(.+)%]$")
+    if bracketed ~= nil then
+        if not is_ipv6(bracketed) then
+            fail(source .. " must be a host name or address without a port")
+        end
+        return bracketed
+    end
+    if string.find(host, ":", 1, true) then
+        if not is_ipv6(host) then
+            fail(source .. " must be a host name or address without a port")
+        end
+        return host
+    end
+    if string.find(host, "[%s/%[%]?#@]") then
         fail(source .. " must be a host name or address without a port")
     end
     return host
@@ -82,12 +143,29 @@ local function validate_port(port, source)
     return parsed
 end
 
--- Parses "http://host[:port][/path]" into host, port and path fields.
+-- Parses "http://host[:port][/path]" into scheme, host, port and path
+-- fields. The scheme is case insensitive and is preserved, so an https
+-- endpoint is reported back as https. IPv6 hosts use the bracketed form.
 local function parse_endpoint_url(url, source)
-    local rest = string.match(url, "^https?://(.+)$")
+    local scheme, rest = string.match(url,
+        "^([Hh][Tt][Tt][Pp][Ss]?)://(.+)$")
     local host, port, path
     if rest ~= nil then
-        host, port, path = string.match(rest, "^([^/:?#]+):(%d+)(/[^?#]*)$")
+        host, port, path = string.match(rest,
+            "^(%[[^%]]+%]):(%d+)(/[^?#]*)$")
+        if host == nil then
+            host, path = string.match(rest, "^(%[[^%]]+%)(/[^?#]*)$")
+        end
+        if host == nil then
+            host, port = string.match(rest, "^(%[[^%]]+%]):(%d+)$")
+        end
+        if host == nil then
+            host = string.match(rest, "^(%[[^%]]+%])$")
+        end
+        if host == nil then
+            host, port, path = string.match(rest,
+                "^([^/:?#]+):(%d+)(/[^?#]*)$")
+        end
         if host == nil then
             host, path = string.match(rest, "^([^/:?#]+)(/[^?#]*)$")
         end
@@ -101,7 +179,10 @@ local function parse_endpoint_url(url, source)
     if host == nil then
         fail(source .. " must be on/off, an absolute path, or an http(s) URL")
     end
-    local parsed = { host = validate_host(host, source) }
+    local parsed = {
+        scheme = string.lower(scheme),
+        host = validate_host(host, source)
+    }
     if port ~= nil and port ~= "" then
         parsed.port = validate_port(port, source)
     end
@@ -206,6 +287,7 @@ local function apply_environment(resolved, getenv)
         else
             local parsed = parse_endpoint_url(master, "AITHER_METRICS")
             resolved.enabled = true
+            resolved.scheme = parsed.scheme
             resolved.host = parsed.host
             if parsed.port ~= nil then
                 resolved.port = parsed.port
@@ -226,6 +308,7 @@ local function apply_environment(resolved, getenv)
         else
             local parsed = parse_endpoint_url(endpoint,
                 "AITHER_METRICS_ENDPOINT")
+            resolved.scheme = parsed.scheme
             resolved.host = parsed.host
             if parsed.port ~= nil then
                 resolved.port = parsed.port
@@ -293,6 +376,7 @@ local function apply_config(resolved, config)
         else
             local parsed = parse_endpoint_url(config.endpoint,
                 "config.endpoint")
+            resolved.scheme = parsed.scheme
             resolved.host = parsed.host
             if parsed.port ~= nil then
                 resolved.port = parsed.port
@@ -339,6 +423,7 @@ end
 local function resolve_config(config, getenv)
     local resolved = {
         enabled = true,
+        scheme = "http",
         host = "127.0.0.1",
         port = 9464,
         path = "/metrics",
@@ -353,6 +438,7 @@ local function resolve_config(config, getenv)
     apply_environment(resolved, getenv)
     apply_config(resolved, config)
     if type(resolved.window_seconds) ~= "number"
+        or resolved.window_seconds ~= resolved.window_seconds
         or resolved.window_seconds < 0
         or resolved.window_seconds == math.huge then
         fail("window_seconds must be a finite number >= 0")

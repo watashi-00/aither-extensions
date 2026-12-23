@@ -53,15 +53,16 @@ local function validate_typespec(spec, where)
     for key in pairs(spec) do
         check(key == "type" or key == "fields" or key == "items"
             or key == "values" or key == "optional"
-            or key == "min" or key == "max",
+            or key == "min" or key == "max" or key == "name",
             where .. ": unknown typespec key " .. tostring(key))
     end
     check(spec.optional == nil or type(spec.optional) == "boolean",
         where .. ": optional must be a boolean")
     if SCALAR_TYPES[spec.type] then
         check(spec.fields == nil and spec.items == nil
-            and spec.values == nil,
-            where .. ": scalar typespec takes no fields, items, or values")
+            and spec.values == nil and spec.name == nil,
+            where .. ": scalar typespec takes no fields, items, values, "
+                .. "or name")
         if spec.min ~= nil or spec.max ~= nil then
             check(NUMERIC_TYPES[spec.type] == true,
                 where .. ": min and max apply to numeric types only")
@@ -80,8 +81,12 @@ local function validate_typespec(spec, where)
                 where .. ": min must not exceed max")
         end
     elseif spec.type == "table" then
-        check(spec.items == nil and spec.values == nil,
-            where .. ": table typespec takes no items or values")
+        check(spec.items == nil and spec.values == nil
+            and spec.min == nil and spec.max == nil,
+            where .. ": table typespec takes no items, values, min, or max")
+        check(spec.name == nil or (type(spec.name) == "string"
+            and spec.name:match("^[A-Z][A-Za-z0-9]*$") ~= nil),
+            where .. ": table typespec name must be a PascalCase type name")
         if spec.fields ~= nil then
             check(type(spec.fields) == "table",
                 where .. ": fields must be a table")
@@ -92,13 +97,17 @@ local function validate_typespec(spec, where)
             end
         end
     elseif spec.type == "array" then
-        check(spec.fields == nil and spec.values == nil,
-            where .. ": array typespec takes no fields or values")
+        check(spec.fields == nil and spec.values == nil
+            and spec.min == nil and spec.max == nil and spec.name == nil,
+            where .. ": array typespec takes no fields, values, min, max, "
+                .. "or name")
         check(spec.items ~= nil, where .. ": array typespec needs items")
         validate_typespec(spec.items, where .. ".items")
     elseif spec.type == "map" then
-        check(spec.fields == nil and spec.items == nil,
-            where .. ": map typespec takes no fields or items")
+        check(spec.fields == nil and spec.items == nil
+            and spec.min == nil and spec.max == nil and spec.name == nil,
+            where .. ": map typespec takes no fields, items, min, max, "
+                .. "or name")
         check(spec.values ~= nil, where .. ": map typespec needs values")
         validate_typespec(spec.values, where .. ".values")
     else
@@ -142,6 +151,82 @@ local function validate_functions(folder, module)
     check(count > 0, path .. ": declares no functions")
 end
 
+local MANIFEST_KEYS = {
+    name = true, version = true, aither_version = true,
+    compatibility = true, entrypoint = true, functions = true,
+    requires = true, provides = true,
+    -- Recognized only so the specific migration error below fires.
+    aither_api = true
+}
+
+local function is_package_name(value)
+    return type(value) == "string"
+        and value:match("^[a-z0-9][a-z0-9._-]*$") ~= nil
+        and value:sub(-1) ~= "."
+        and value:find("%.%.") == nil
+end
+
+local function check_string_array(value, where)
+    check(type(value) == "table", where .. " must be an array of strings")
+    local count = 0
+    for key, entry in pairs(value) do
+        count = count + 1
+        check(type(key) == "number" and key % 1 == 0
+            and key >= 1 and key <= #value,
+            where .. " must be an array of strings")
+        check(type(entry) == "string" and entry ~= "",
+            where .. " must be an array of strings")
+    end
+    check(count == #value, where .. " must be an array of strings")
+end
+
+-- Dependencies are an extension name with an optional version
+-- constraint: "com.acme.base", "com.acme.base >= 1.0.0".
+local function validate_requires(requires, path)
+    if requires == nil then
+        return
+    end
+    check_string_array(requires, path .. ": requires")
+    for _, dependency in ipairs(requires) do
+        local name, rest = dependency:match(
+            "^([a-z0-9][a-z0-9._-]*)%s*(.-)%s*$")
+        check(name ~= nil and is_package_name(name),
+            path .. ": invalid dependency '" .. dependency .. "'")
+        if rest ~= "" then
+            local operator, version = rest:match(
+                "^([<>=]=?)%s*(%S+)$")
+            check(operator ~= nil
+                and (operator == ">" or operator == ">="
+                    or operator == "<" or operator == "<="
+                    or operator == "=" or operator == "=="),
+                path .. ": invalid dependency '" .. dependency .. "'")
+            check(version:match("^%d+$") ~= nil
+                or version:match("^%d+%.%d+$") ~= nil
+                or version:match("^%d+%.%d+%.%d+$") ~= nil,
+                path .. ": invalid dependency '" .. dependency .. "'")
+        end
+    end
+end
+
+-- provides maps a capability kind to the capability names claimed:
+-- { tool = { "com.acme.search" } }.
+local function validate_provides(provides, path)
+    if provides == nil then
+        return
+    end
+    check(type(provides) == "table",
+        path .. ": provides must be a table of capability kinds")
+    for kind, names in pairs(provides) do
+        check(is_identifier(kind),
+            path .. ": invalid capability kind " .. tostring(kind))
+        check_string_array(names, path .. ": provides." .. kind)
+        for _, name in ipairs(names) do
+            check(is_package_name(name),
+                path .. ": invalid capability name '" .. name .. "'")
+        end
+    end
+end
+
 local function validate(folder, expected_version)
     local path = folder .. "/manifest.lua"
     check(folder:match("^[a-z0-9][a-z0-9_-]*$") ~= nil,
@@ -150,11 +235,12 @@ local function validate(folder, expected_version)
     check(chunk ~= nil, path .. ": " .. tostring(load_error))
     local manifest = chunk()
     check(type(manifest) == "table", path .. ": must return a table")
+    for key in pairs(manifest) do
+        check(MANIFEST_KEYS[key] == true,
+            path .. ": unknown manifest key " .. tostring(key))
+    end
 
-    check(type(manifest.name) == "string"
-        and manifest.name:match("^[a-z0-9][a-z0-9._-]*$") ~= nil
-        and manifest.name:sub(-1) ~= "."
-        and manifest.name:find("%.%.") == nil,
+    check(is_package_name(manifest.name),
         path .. ": name must be a dotted lowercase package name")
     check(manifest.name:match("([^.]+)$") == folder,
         path .. ": last segment of name '" .. manifest.name
@@ -175,9 +261,12 @@ local function validate(folder, expected_version)
         path .. ": compatibility must be a positive integer")
     check(manifest.aither_api == nil,
         path .. ": aither_api is no longer supported")
+    validate_requires(manifest.requires, path)
+    validate_provides(manifest.provides, path)
 
     local entrypoint = manifest.entrypoint or "init"
     check(type(entrypoint) == "string" and entrypoint ~= ""
+        and entrypoint ~= "." and entrypoint ~= ".."
         and entrypoint:find("[/\\]") == nil,
         path .. ": entrypoint must be a plain module name")
     local entrypoint_path = folder .. "/" .. entrypoint .. ".lua"
@@ -188,6 +277,7 @@ local function validate(folder, expected_version)
     if manifest.functions ~= nil then
         check(type(manifest.functions) == "string"
             and manifest.functions ~= ""
+            and manifest.functions ~= "." and manifest.functions ~= ".."
             and manifest.functions:find("[/\\]") == nil,
             path .. ": functions must be a plain module name")
         validate_functions(folder, manifest.functions)
