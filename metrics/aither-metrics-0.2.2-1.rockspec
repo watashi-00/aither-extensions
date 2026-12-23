@@ -1,8 +1,8 @@
 package = "aither-metrics"
-version = "0.2.1-1"
+version = "0.2.2-1"
 source = {
     url = "git+https://github.com/watashi-00/aither-extensions.git",
-    tag = "metrics-v0.2.1",
+    tag = "metrics-v0.2.2",
     dir = "aither-extensions/metrics"
 }
 description = {

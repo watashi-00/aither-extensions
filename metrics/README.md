@@ -110,7 +110,7 @@ extension itself.
 | `collectors` | `AITHER_METRICS_COLLECTORS` | all on | Which families aggregate: `events`, `usage`, `cost`, `duration`. Config accepts a toggle map (`{ cost = false }`) or a selection list (`{ "events" }`); the environment takes a comma separated list. |
 | `labels` | `AITHER_METRICS_LABELS` | none | Extra labels added to every series, at most 16. Names must match `[a-zA-Z_][a-zA-Z0-9_]*` and must not reuse an event dimension name or a snapshot value field name (`value`, `count`, `sum_ms`, `mean_ms`). Environment form is `name=value,name=value`. |
 | `max_series` | `AITHER_METRICS_MAX_SERIES` | `512` | Distinct label tuples retained per family before folding into the `__overflow__` series. |
-| `max_label_value_bytes` | none | `128` | Label values are truncated to this many bytes. |
+| `max_label_value_bytes` | none | `128` | Label values are truncated to this many bytes; the overflow-marker escape below may add one byte. |
 
 `AITHER_METRICS` accepts `on`/`off` (also `true`/`false`, `1`/`0`,
 `yes`/`no`, `disabled`), an absolute path, or a full URL. A path or URL
@@ -124,24 +124,28 @@ family retains at most `max_series` tuples across all retained
 aggregation buckets. Extra tuples fold into a single series whose
 dimension labels are `__overflow__`, counted once per folded event by
 `aither_metrics_overflow_events_total`, so overflow is visible instead
-of silent. Label values are escaped per the Prometheus exposition format
-(backslash, quote, newline).
+of silent. The exact `__overflow__` marker belongs to that series alone:
+a legitimate event dimension value of `__overflow__` (or the marker
+followed only by underscores) renders escaped with one extra underscore,
+for example `__overflow___`, so it never merges with the overflow series
+or hides a fold from the overflow counter. Label values are also escaped
+per the Prometheus exposition format (backslash, quote, newline).
 
 ## Installing
 
 Officially, by short name through the GitHub Release tagged
-`metrics-v0.2.1`. Download the archive and its checksum, verify the
+`metrics-v0.2.2`. Download the archive and its checksum, verify the
 SHA-256, and only then extract and load it. `manifest.lua` sits at the
 archive root and is the single source of truth for the extension name and
 version; there is no committed distribution index.
 
 ```sh
-gh release download metrics-v0.2.1 \
+gh release download metrics-v0.2.2 \
     --repo watashi-00/aither-extensions \
-    --pattern 'metrics-0.2.1.tar.gz*'
-sha256sum -c metrics-0.2.1.tar.gz.sha256
+    --pattern 'metrics-0.2.2.tar.gz*'
+sha256sum -c metrics-0.2.2.tar.gz.sha256
 mkdir -p extensions/metrics
-tar -xzf metrics-0.2.1.tar.gz -C extensions/metrics
+tar -xzf metrics-0.2.2.tar.gz -C extensions/metrics
 ```
 
 For unreleased development code, pin the repository by full commit SHA
@@ -156,7 +160,7 @@ LuaRocks is a community channel, not the official distribution. The
 rockspec in this directory lets anyone build the extension as a rock:
 
 ```sh
-luarocks --lua-version 5.5 --tree .luarocks make aither-metrics-0.2.1-1.rockspec
+luarocks --lua-version 5.5 --tree .luarocks make aither-metrics-0.2.2-1.rockspec
 ```
 
 Check who published a rock and which version it carries before trusting
@@ -172,5 +176,5 @@ lua metrics/tests/test_metrics.lua
 
 ## Versions
 
-Extension `0.2.1`, built and tested against Aither `0.7.0`, extension
+Extension `0.2.2`, built and tested against Aither `0.7.0`, extension
 compatibility level `1`. Apache-2.0, same as Aither.

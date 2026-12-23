@@ -51,7 +51,7 @@ end
 
 -- Manifest declares the three versions.
 check(manifest.name == "dev.aither.metrics", "manifest name")
-check(manifest.version == "0.2.1", "manifest version")
+check(manifest.version == "0.2.2", "manifest version")
 check(manifest.aither_version == "0.7.0", "manifest aither_version")
 check(manifest.compatibility == 1, "manifest compatibility")
 check(manifest.entrypoint == "init", "manifest entrypoint")
@@ -295,6 +295,89 @@ check(#bounded_snapshot.events == 3, "two series plus overflow")
 check(bounded_snapshot.overflow_events == 3, "overflow counted")
 contains(bounded.render({}).body, 'provider="__overflow__"',
     "overflow series rendered")
+
+-- A legitimate event whose dimensions are all the overflow marker must
+-- not collide with the overflow series, in either arrival order. The
+-- marker value renders escaped with one extra underscore; the overflow
+-- series keeps the exact marker.
+local marker = "__overflow__"
+local function marker_event(timestamp)
+    return {
+        type = marker, operation = marker, outcome = marker,
+        provider = marker, model = marker, timestamp = timestamp
+    }
+end
+local function series_by_type(snapshot)
+    local by_type = {}
+    for _, entry in ipairs(snapshot.events) do
+        by_type[entry.type] = entry
+    end
+    return by_type
+end
+-- Marker event first: it takes the only slot, the next distinct tuple
+-- folds into a separate overflow series.
+local marker_first = extension.initialize(fake_runtime(),
+    { max_series = 1, collectors = { "events" } }, no_env)
+marker_first.record({ event = marker_event(1) })
+marker_first.record({ event = {
+    type = "provider", operation = "chat", outcome = "success",
+    provider = "p1", model = "m", timestamp = 2
+} })
+local marker_first_snapshot = marker_first.snapshot({})
+check(#marker_first_snapshot.events == 2,
+    "marker event and overflow stay separate series")
+check(marker_first_snapshot.overflow_events == 1,
+    "only the folded event counts as overflow")
+local marker_first_series = series_by_type(marker_first_snapshot)
+check(marker_first_series[marker .. "_"] ~= nil
+    and marker_first_series[marker .. "_"].value == 1
+    and marker_first_series[marker .. "_"].provider == marker .. "_",
+    "legitimate marker event renders escaped")
+check(marker_first_series[marker] ~= nil
+    and marker_first_series[marker].value == 1
+    and marker_first_series[marker].provider == marker,
+    "overflow series keeps the exact marker")
+contains(marker_first.render({}).body,
+    'type="' .. marker .. '_"', "escaped marker rendered")
+-- Overflow series first: the family is already full, so the marker
+-- event folds like any other new tuple, and that fold is counted. Before
+-- the escape it merged into the overflow series silently, with
+-- overflow_events unchanged.
+local overflow_first = extension.initialize(fake_runtime(),
+    { max_series = 1, collectors = { "events" } }, no_env)
+for index = 1, 2 do
+    overflow_first.record({ event = {
+        type = "provider", operation = "chat", outcome = "success",
+        provider = "p" .. index, model = "m", timestamp = index
+    } })
+end
+overflow_first.record({ event = marker_event(3) })
+local overflow_first_snapshot = overflow_first.snapshot({})
+check(#overflow_first_snapshot.events == 2,
+    "marker event folds into the existing overflow series")
+check(overflow_first_snapshot.overflow_events == 2,
+    "folded marker event counts as overflow")
+local overflow_first_series = series_by_type(overflow_first_snapshot)
+check(overflow_first_series[marker] ~= nil
+    and overflow_first_series[marker].value == 2,
+    "overflow series holds both folded events")
+check(overflow_first_series[marker .. "_"] == nil,
+    "no escaped series once the family is full")
+-- Marker-shaped values stay distinct from each other: each extra
+-- underscore in the input renders as one more in the output.
+local marker_variants = extension.initialize(fake_runtime(),
+    { collectors = { "events" } }, no_env)
+marker_variants.record({ event = marker_event(1) })
+local variant = marker_event(2)
+variant.type = marker .. "_"
+marker_variants.record({ event = variant })
+local variant_snapshot = marker_variants.snapshot({})
+check(#variant_snapshot.events == 2,
+    "marker and marker-plus-underscore stay distinct")
+local variant_series = series_by_type(variant_snapshot)
+check(variant_series[marker .. "_"] ~= nil
+    and variant_series[marker .. "__"] ~= nil,
+    "each marker-shaped value escapes by one underscore")
 
 -- Aggregation window prunes old buckets.
 local windowed = extension.initialize(fake_runtime(),
