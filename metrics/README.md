@@ -42,7 +42,7 @@ contract from Lua, C, and the SDKs.
 | `render` | `{ body, content_type, endpoint, path, enabled, registered }`. `body` is Prometheus text exposition (version 0.0.4). Optional argument `now` (epoch seconds) pins the aggregation window for tests. |
 | `snapshot` | Structured aggregates: `events`, `tokens`, `cost`, and `duration` arrays of label tuples with `value` (or `sum_ms`/`count`/`mean_ms`), plus `recorded_events`, `overflow_events`, and `series_count`. |
 | `config` | The effective configuration: `enabled`, `registered`, `registration_error`, `host`, `port`, `path`, `endpoint`, `window_seconds`, `collectors`, `labels`, `max_series`, `max_label_value_bytes`, and counters. |
-| `record` | Feeds one observability event manually, as `{ event = {...} }` or the bare event table. Returns `{ recorded = true }`, or `{ recorded = false, reason = "disabled" }`. |
+| `record` | Feeds one observability event manually, as `{ event = {...} }`. The event carries the fields declared in `functions.lua`; project a drained `runtime:poll_events()` event onto those fields before recording it, because the declaration boundary rejects undeclared fields. Returns `{ recorded = true }`, or `{ recorded = false, reason = "disabled" }`. |
 
 ## Function declaration
 
@@ -102,13 +102,13 @@ extension itself.
 | Config key | Environment | Default | Meaning |
 | --- | --- | --- | --- |
 | `enabled` | `AITHER_METRICS`, `AITHER_METRICS_ENABLED` | `true` | Master switch. Disabled extensions do not register and record nothing, but `render` still returns valid exposition text. |
-| `endpoint` | `AITHER_METRICS`, `AITHER_METRICS_ENDPOINT` | derived | An absolute path (`/metrics`) or an `http(s)://host[:port][/path]` URL setting host, port, and path at once. |
+| `endpoint` | `AITHER_METRICS`, `AITHER_METRICS_ENDPOINT` | derived | An absolute path (`/metrics`) or an `http(s)://host[:port][/path]` URL setting scheme, host, port, and path at once. The scheme is preserved in the reported endpoint; IPv6 hosts use the bracketed form (`http://[::1]:9464/metrics`). |
 | `path` | `AITHER_METRICS_PATH` | `/metrics` | Path the host should serve `render` on. |
-| `host` | `AITHER_METRICS_HOST` | `127.0.0.1` | Host the endpoint describes. |
+| `host` | `AITHER_METRICS_HOST` | `127.0.0.1` | Host the endpoint describes: a host name, an IPv4 address, or an IPv6 address with or without brackets. |
 | `port` | `AITHER_METRICS_PORT` | `9464` | Port the endpoint describes. |
-| `window_seconds` | `AITHER_METRICS_WINDOW_SECONDS` | `0` | Aggregation window. `0` is cumulative since load; a positive value keeps only buckets inside the trailing window, so counters can decrease between scrapes. Prefer `0` with Prometheus `rate()`. |
+| `window_seconds` | `AITHER_METRICS_WINDOW_SECONDS` | `0` | Aggregation window (`aggregation_window_seconds` is accepted as an alias). `0` is cumulative since load; a positive value keeps the buckets overlapping the trailing window, so an event can stay visible for up to two windows and counters can decrease between scrapes. Prefer `0` with Prometheus `rate()`. |
 | `collectors` | `AITHER_METRICS_COLLECTORS` | all on | Which families aggregate: `events`, `usage`, `cost`, `duration`. Config accepts a toggle map (`{ cost = false }`) or a selection list (`{ "events" }`); the environment takes a comma separated list. |
-| `labels` | `AITHER_METRICS_LABELS` | none | Extra labels added to every series, at most 16. Names must match `[a-zA-Z_][a-zA-Z0-9_]*` and must not reuse an event dimension name. Environment form is `name=value,name=value`. |
+| `labels` | `AITHER_METRICS_LABELS` | none | Extra labels added to every series, at most 16. Names must match `[a-zA-Z_][a-zA-Z0-9_]*` and must not reuse an event dimension name or a snapshot value field name (`value`, `count`, `sum_ms`, `mean_ms`). Environment form is `name=value,name=value`. |
 | `max_series` | `AITHER_METRICS_MAX_SERIES` | `512` | Distinct label tuples retained per family before folding into the `__overflow__` series. |
 | `max_label_value_bytes` | none | `128` | Label values are truncated to this many bytes. |
 
@@ -120,27 +120,28 @@ also enables the extension.
 
 Label values come from event fields, so they are treated as untrusted for
 cardinality: values are truncated, control characters are blanked, and each
-family retains at most `max_series` tuples. Extra tuples fold into a single
-series whose dimension labels are `__overflow__`, counted by
-`aither_metrics_overflow_events_total`, so overflow is visible instead of
-silent. Label values are escaped per the Prometheus exposition format
+family retains at most `max_series` tuples across all retained
+aggregation buckets. Extra tuples fold into a single series whose
+dimension labels are `__overflow__`, counted once per folded event by
+`aither_metrics_overflow_events_total`, so overflow is visible instead
+of silent. Label values are escaped per the Prometheus exposition format
 (backslash, quote, newline).
 
 ## Installing
 
 Officially, by short name through the GitHub Release tagged
-`metrics-v0.2.0`. Download the archive and its checksum, verify the
+`metrics-v0.2.1`. Download the archive and its checksum, verify the
 SHA-256, and only then extract and load it. `manifest.lua` sits at the
 archive root and is the single source of truth for the extension name and
 version; there is no committed distribution index.
 
 ```sh
-gh release download metrics-v0.2.0 \
+gh release download metrics-v0.2.1 \
     --repo watashi-00/aither-extensions \
-    --pattern 'metrics-0.2.0.tar.gz*'
-sha256sum -c metrics-0.2.0.tar.gz.sha256
+    --pattern 'metrics-0.2.1.tar.gz*'
+sha256sum -c metrics-0.2.1.tar.gz.sha256
 mkdir -p extensions/metrics
-tar -xzf metrics-0.2.0.tar.gz -C extensions/metrics
+tar -xzf metrics-0.2.1.tar.gz -C extensions/metrics
 ```
 
 For unreleased development code, pin the repository by full commit SHA
@@ -155,7 +156,7 @@ LuaRocks is a community channel, not the official distribution. The
 rockspec in this directory lets anyone build the extension as a rock:
 
 ```sh
-luarocks --lua-version 5.5 --tree .luarocks make aither-metrics-0.2.0-1.rockspec
+luarocks --lua-version 5.5 --tree .luarocks make aither-metrics-0.2.1-1.rockspec
 ```
 
 Check who published a rock and which version it carries before trusting
@@ -171,5 +172,5 @@ lua metrics/tests/test_metrics.lua
 
 ## Versions
 
-Extension `0.2.0`, built and tested against Aither `0.7.0`, extension
+Extension `0.2.1`, built and tested against Aither `0.7.0`, extension
 compatibility level `1`. Apache-2.0, same as Aither.
