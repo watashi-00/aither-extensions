@@ -71,7 +71,7 @@ fetched. Prefer a release asset whenever one exists.
 ## LuaRocks
 
 The official metrics extension is published on
-[luarocks.org](https://luarocks.org/modules/watashi-00/aither-metrics) as
+[luarocks.org](https://luarocks.org) as
 `aither-metrics`. It only works when loaded as an extension inside the
 Aither Runtime; it is not a standalone Lua library and does not serve
 metrics by itself.

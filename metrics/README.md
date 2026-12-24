@@ -157,7 +157,7 @@ git -C aither-extensions checkout <full-commit-sha>
 ```
 
 The official rock is published on
-[luarocks.org](https://luarocks.org/modules/watashi-00/aither-metrics) as
+[luarocks.org](https://luarocks.org) as
 `aither-metrics`. This extension only works when loaded inside the Aither
 Runtime; it is not a standalone Lua library and does not serve metrics by
 itself.
