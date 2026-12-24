@@ -1,3 +1,4 @@
+rockspec_format = "3.0"
 package = "aither-metrics"
 version = "0.2.2-1"
 source = {
@@ -21,6 +22,7 @@ description = {
         .. "call runtime.extensionInterface or generate types from "
         .. "readExtensionDeclaration.",
     homepage = "https://github.com/watashi-00/aither-extensions/tree/main/metrics",
+    issues_url = "https://github.com/watashi-00/aither-extensions/issues",
     license = "Apache-2.0",
     labels = { "aither", "metrics", "prometheus", "observability" }
 }
