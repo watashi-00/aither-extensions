@@ -156,15 +156,27 @@ git clone https://github.com/watashi-00/aither-extensions.git
 git -C aither-extensions checkout <full-commit-sha>
 ```
 
-LuaRocks is a community channel, not the official distribution. The
-rockspec in this directory lets anyone build the extension as a rock:
+The official rock is published on
+[luarocks.org](https://luarocks.org/modules/watashi-00/aither-metrics) as
+`aither-metrics`. This extension only works when loaded inside the Aither
+Runtime; it is not a standalone Lua library and does not serve metrics by
+itself.
+
+Installing into the Lua 5.5 tree Aither scans requires LuaRocks 3.13 or
+newer, the first release with Lua 5.5 support. Older distribution
+packages may not be able to build a Lua 5.5 tree.
 
 ```sh
-luarocks --lua-version 5.5 --tree .luarocks make aither-metrics-0.2.2-1.rockspec
+luarocks --lua-version 5.5 --tree .luarocks install aither-metrics 0.2.2-1
 ```
 
-Check who published a rock and which version it carries before trusting
-it. Copying this directory next to the host application and loading its
+Then pass `.luarocks` as a LuaRocks source to the Runtime and enable
+`dev.aither.metrics`. Java users generate the typed interface during the
+build with the Aither Maven plugin; JavaScript users load the extension and
+call `runtime.extensionInterface` or generate types from
+`readExtensionDeclaration`.
+
+Copying this directory next to the host application and loading its
 `manifest.lua` also works. Extensions are trusted code running in the
 Runtime Lua state; only load extensions you trust.
 
